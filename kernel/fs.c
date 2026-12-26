@@ -397,7 +397,9 @@ ireclaim(int dev)
 // The content (data) associated with each inode is stored
 // in blocks on the disk. The first NDIRECT block numbers
 // are listed in ip->addrs[].  The next NINDIRECT blocks are
-// listed in block ip->addrs[NDIRECT].
+// listed in block ip->addrs[NDIRECT].  The next NDOUBLEINDIRECT
+// blocks are found through ip->addrs[NDIRECT+1], which lists
+// NINDIRECT blocks that each list NINDIRECT data blocks.
 
 // Return the disk block address of the nth block in inode ip.
 // If there is no such block, bmap allocates one.
@@ -442,9 +444,10 @@ bmap(struct inode *ip, uint bn)
   bn -= NINDIRECT;
 
   if(bn < NDOUBLEINDIRECT){
-    uint first = bn / NINDIRECT;
-    uint second = bn % NINDIRECT;
+    uint first = bn / NINDIRECT;    // which second-level block
+    uint second = bn % NINDIRECT;   // which entry inside that block
 
+    // Step 1: get the double indirect block, allocating if necessary.
     addr = ip->addrs[NDIRECT+1];
     if(addr == 0){
       addr = balloc(ip->dev);
@@ -453,6 +456,7 @@ bmap(struct inode *ip, uint bn)
       ip->addrs[NDIRECT+1] = addr;
     }
 
+    // Step 2: get the second-level block, allocating if necessary.
     bp = bread(ip->dev, addr);
     a = (uint*)bp->data;
     addr = a[first];
@@ -467,6 +471,7 @@ bmap(struct inode *ip, uint bn)
     }
     brelse(bp);
 
+    // Step 3: get the data block, allocating if necessary.
     bp = bread(ip->dev, addr);
     a = (uint*)bp->data;
     addr = a[second];
@@ -512,6 +517,28 @@ itrunc(struct inode *ip)
     brelse(bp);
     bfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
+  }
+
+  if(ip->addrs[NDIRECT+1]){
+    bp = bread(ip->dev, ip->addrs[NDIRECT+1]);
+    a = (uint*)bp->data;
+    for(j = 0; j < NINDIRECT; j++){
+      if(a[j]){
+        // a[j] is a second-level block: free its data blocks first.
+        struct buf *bp2 = bread(ip->dev, a[j]);
+        uint *a2 = (uint*)bp2->data;
+        int k;
+        for(k = 0; k < NINDIRECT; k++){
+          if(a2[k])
+            bfree(ip->dev, a2[k]);
+        }
+        brelse(bp2);
+        bfree(ip->dev, a[j]);   // then free the second-level block
+      }
+    }
+    brelse(bp);
+    bfree(ip->dev, ip->addrs[NDIRECT+1]);  // then the top block
+    ip->addrs[NDIRECT+1] = 0;
   }
 
   ip->size = 0;
